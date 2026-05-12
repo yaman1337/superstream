@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Superstream Overlay</title>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: hidden;
+      font-family: Arial, sans-serif;
+    }
+
+    .overlay {
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+      pointer-events: none;
+    }
+
+    #alert-container {
+      position: absolute;
+      top: 40%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .alert {
+      min-width: 300px;
+      padding: 16px 24px;
+      border-radius: 12px;
+      color: white;
+      font-size: 20px;
+      font-weight: bold;
+      text-align: center;
+
+      background: linear-gradient(135deg, #ff5f6d, #ffc371);
+      box-shadow: 0 0 20px rgba(255, 95, 109, 0.6);
+
+      animation: fadeInOut 4s ease forwards;
+    }
+
+    .username {
+      font-size: 18px;
+      opacity: 0.9;
+    }
+
+    .amount {
+      font-size: 26px;
+      margin-top: 5px;
+    }
+
+    @keyframes fadeInOut {
+      0% {
+        opacity: 0;
+        transform: translateY(20px) scale(0.9);
+      }
+      10% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+      90% {
+        opacity: 1;
+      }
+      100% {
+        opacity: 0;
+        transform: translateY(-20px) scale(1.1);
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="overlay">
+    <div id="alert-container"></div>
+  </div>
+
+  <script>
+    const container = document.getElementById("alert-container");
+
+    const fakeUsers = [
+      "Yaman", "Soniya", "CryptoKing", "DevMaster",
+      "SolanaWhale", "BuilderX", "AnonUser", "StreamFan"
+    ];
+
+    function randomAmount() {
+      return (Math.random() * 100).toFixed(2);
+    }
+
+    function randomUser() {
+      return fakeUsers[Math.floor(Math.random() * fakeUsers.length)];
+    }
+
+    function showAlert({ user, amount }) {
+      const alert = document.createElement("div");
+      alert.className = "alert";
+
+      alert.innerHTML = `
+        <div class="username">💸 ${user} tipped</div>
+        <div class="amount">$${amount}</div>
+      `;
+
+      container.appendChild(alert);
+
+      setTimeout(() => {
+        alert.remove();
+      }, 4000);
+    }
+
+    // 🔥 Simulate random events every 2–5 seconds
+    function simulateEvents() {
+      const delay = Math.random() * 3000 + 2000;
+
+      setTimeout(() => {
+        showAlert({
+          user: randomUser(),
+          amount: randomAmount()
+        });
+
+        simulateEvents();
+      }, delay);
+    }
+
+    simulateEvents();
+
+    // 🧪 OPTIONAL: trigger manually from console
+    window.testAlert = () => {
+      showAlert({
+        user: "ManualTester",
+        amount: "69.00"
+      });
+    };
+  </script>
+</body>
+</html>

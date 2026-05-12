@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Superstream TipJar Test</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0f0f23;
+            color: #fff;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container { max-width: 600px; margin: 0 auto; }
+        h1 { text-align: center; margin-bottom: 30px; color: #9945FF; }
+        h2 { margin-bottom: 15px; color: #14F195; font-size: 18px; }
+
+        .card {
+            background: #1a1a2e;
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 20px;
+            border: 1px solid #2a2a4e;
+        }
+
+        .status {
+            background: #2a2a4e;
+            padding: 10px 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-size: 14px;
+        }
+
+        .connected { border-left: 3px solid #14F195; }
+        .disconnected { border-left: 3px solid #ff4444; }
+
+        button {
+            background: linear-gradient(135deg, #9945FF, #14F195);
+            border: none;
+            color: #fff;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            width: 100%;
+            margin-top: 10px;
+        }
+        button:hover { opacity: 0.9; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        input, textarea {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #2a2a4e;
+            border-radius: 8px;
+            background: #0f0f23;
+            color: #fff;
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+        input:focus, textarea:focus { outline: none; border-color: #9945FF; }
+
+        label { display: block; margin-bottom: 5px; font-size: 13px; color: #888; }
+
+        .log {
+            background: #0f0f23;
+            border: 1px solid #2a2a4e;
+            border-radius: 8px;
+            padding: 15px;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 250px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+        .log-success { color: #14F195; }
+        .log-error { color: #ff4444; }
+        .log-info { color: #888; }
+
+        .row { display: flex; gap: 10px; }
+        .row > * { flex: 1; }
+
+        .helper { font-size: 11px; color: #666; margin-top: -5px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Superstream TipJar</h1>
+
+        <!-- Wallet Connection -->
+        <div class="card">
+            <h2>Wallet</h2>
+            <div id="walletStatus" class="status disconnected">Not connected</div>
+            <button id="connectBtn">Connect Phantom</button>
+        </div>
+
+        <!-- Register Streamer -->
+        <div class="card">
+            <h2>Register Streamer</h2>
+            <label>Username</label>
+            <input type="text" id="regUsername" placeholder="your_username" maxlength="50">
+            <button id="regBtn">Register</button>
+        </div>
+
+        <!-- Send Tip -->
+        <div class="card">
+            <h2>Send Tip</h2>
+            <div class="row">
+                <div>
+                    <label>Streamer Username</label>
+                    <input type="text" id="tipStreamer" placeholder="streamer_username">
+                </div>
+                <div>
+                    <label>Amount (USDC)</label>
+                    <input type="number" id="tipAmount" placeholder="1.0" step="0.01" value="1">
+                </div>
+            </div>
+            <label>Streamer's Wallet (Authority)</label>
+            <input type="text" id="tipAuthority" placeholder="Streamer's wallet public key">
+            <div class="helper">The wallet address that registered the streamer</div>
+
+            <label>Your Username</label>
+            <input type="text" id="tipSender" placeholder="your_username" maxlength="50">
+
+            <label>Message (optional)</label>
+            <input type="text" id="tipMessage" placeholder="Great stream!" maxlength="280">
+
+            <div class="helper">Tips are sent to the streamer's USDC token account (derived automatically)</div>
+
+            <button id="tipBtn">Send Tip</button>
+        </div>
+
+        <!-- Logs -->
+        <div class="card">
+            <h2>Logs</h2>
+            <div class="log" id="logs">Loading libraries...</div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/@solana/web3.js@1.98.4/lib/index.iife.min.js"></script>
+    <script>
+        // @solana/spl-token constants and functions inline (minimal needed)
+        const SPL_ASSOCIATED_TOKEN_ACCOUNT_PROGRAM_ID = new solanaWeb3.PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
+        const SPL_TOKEN_PROGRAM_ID = new solanaWeb3.PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+        
+        function getAssociatedTokenAddress(mint, owner) {
+            const [ata] = solanaWeb3.PublicKey.findProgramAddressSync(
+                [
+                    owner.toBuffer(),
+                    SPL_TOKEN_PROGRAM_ID.toBuffer(),
+                    mint.toBuffer(),
+                ],
+                SPL_ASSOCIATED_TOKEN_ACCOUNT_PROGRAM_ID
+            );
+            return ata;
+        }
+        
+        function createATAIdempotentInstruction(payer, ata, owner, mint) {
+            // create_idempotent - instruction discriminator 1
+            // Creates ATA if it doesn't exist, no-op if it already exists
+            return new solanaWeb3.TransactionInstruction({
+                keys: [
+                    { pubkey: payer, isSigner: true, isWritable: true },
+                    { pubkey: ata, isSigner: false, isWritable: true },
+                    { pubkey: owner, isSigner: false, isWritable: false },
+                    { pubkey: mint, isSigner: false, isWritable: false },
+                    { pubkey: solanaWeb3.SystemProgram.programId, isSigner: false, isWritable: false },
+                    { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+                ],
+                programId: SPL_ASSOCIATED_TOKEN_ACCOUNT_PROGRAM_ID,
+                data: new Uint8Array([1])
+            });
+        }
+    </script>
+
+    <script>
+        // Program Configuration
+        const PROGRAM_ID = new solanaWeb3.PublicKey('FHSix5nNEekk74UVScwsVtMffp9d8PriC7KjUoR3cL7h');
+        const USDC_MINT = new solanaWeb3.PublicKey('GfKE9HhkKTSY2sAQJsvRx8Tyz3AQ8naC9vQCsyHp7jRM');
+        const RPC_URL = 'https://api.devnet.solana.com';
+
+        // Instruction discriminators (from IDL)
+        const DISCRIMINATORS = {
+            registerStreamer: new Uint8Array([228, 216, 173, 237, 216, 202, 48, 59]),
+            sendTip: new Uint8Array([231, 88, 56, 242, 241, 6, 31, 59]),
+        };
+
+        // State
+        let wallet = null;
+        let connection = null;
+        const encoder = new TextEncoder();
+
+        // Logging
+        function log(msg, type = 'info') {
+            const logs = document.getElementById('logs');
+            const time = new Date().toLocaleTimeString();
+            const color = type === 'error' ? 'log-error' : type === 'success' ? 'log-success' : 'log-info';
+            logs.innerHTML += `<span class="${color}">[${time}] ${msg}</span>\n`;
+            logs.scrollTop = logs.scrollHeight;
+            console.log(msg);
+        }
+
+        // Concatenate Uint8Arrays
+        function concatArrays(...arrays) {
+            const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
+            const result = new Uint8Array(totalLength);
+            let offset = 0;
+            for (const arr of arrays) {
+                result.set(arr, offset);
+                offset += arr.length;
+            }
+            return result;
+        }
+
+        // Get Streamer PDA
+        function getStreamerPDA(username, authority) {
+            const [pda] = solanaWeb3.PublicKey.findProgramAddressSync(
+                [
+                    encoder.encode('streamer'),
+                    encoder.encode(username),
+                    authority.toBuffer()
+                ],
+                PROGRAM_ID
+            );
+            return pda;
+        }
+
+        // Get Username Record PDA
+        function getUsernameRecordPDA(username) {
+            const [pda] = solanaWeb3.PublicKey.findProgramAddressSync(
+                [
+                    encoder.encode('username'),
+                    encoder.encode(username)
+                ],
+                PROGRAM_ID
+            );
+            return pda;
+        }
+
+        // Get Tip Record PDA
+        function getTipRecordPDA(streamerPDA, tipUuid, sender) {
+            const [pda] = solanaWeb3.PublicKey.findProgramAddressSync(
+                [
+                    encoder.encode('tip'),
+                    streamerPDA.toBuffer(),
+                    tipUuid,
+                    sender.toBuffer()
+                ],
+                PROGRAM_ID
+            );
+            return pda;
+        }
+
+        // Generate UUID
+        function generateUUID() {
+            return crypto.getRandomValues(new Uint8Array(16));
+        }
+
+        // Serialize string for Borsh
+        function serializeString(str) {
+            const strBuf = encoder.encode(str);
+            const lenBuf = new Uint8Array(4);
+            new DataView(lenBuf.buffer).setUint32(0, strBuf.length, true);
+            const result = new Uint8Array(4 + strBuf.length);
+            result.set(lenBuf, 0);
+            result.set(strBuf, 4);
+            return result;
+        }
+
+        // Serialize option string for Borsh
+        function serializeOptionString(str) {
+            if (str && str.length > 0) {
+                const strBuf = serializeString(str);
+                const result = new Uint8Array(1 + strBuf.length);
+                result[0] = 1; // Some
+                result.set(strBuf, 1);
+                return result;
+            }
+            return new Uint8Array([0]); // None
+        }
+
+        // Serialize u64
+        function serializeU64(value) {
+            const buf = new Uint8Array(8);
+            new DataView(buf.buffer).setBigUint64(0, BigInt(value), true);
+            return buf;
+        }
+
+        // Connect Wallet
+        async function connectWallet() {
+            try {
+                if (!window.solana || !window.solana.isPhantom) {
+                    throw new Error('Phantom wallet not found. Please install Phantom extension.');
+                }
+
+                wallet = window.solana;
+                const resp = await wallet.connect();
+                const pubkey = resp.publicKey.toString();
+
+                connection = new solanaWeb3.Connection(RPC_URL, 'confirmed');
+
+                document.getElementById('walletStatus').className = 'status connected';
+                document.getElementById('walletStatus').innerHTML = `Connected: ${pubkey.slice(0,8)}...${pubkey.slice(-8)}`;
+                document.getElementById('connectBtn').textContent = 'Connected';
+                document.getElementById('connectBtn').disabled = true;
+
+                log(`Wallet connected: ${pubkey}`, 'success');
+                log(`Network: devnet`, 'info');
+
+                // Get SOL balance
+                const balance = await connection.getBalance(resp.publicKey);
+                log(`SOL Balance: ${(balance / solanaWeb3.LAMPORTS_PER_SOL).toFixed(4)} SOL`, 'info');
+
+                // Check USDC balance
+                try {
+                    const tokenAccounts = await connection.getParsedTokenAccountsByOwner(resp.publicKey, { mint: USDC_MINT });
+                    if (tokenAccounts.value.length > 0) {
+                        const usdcBalance = tokenAccounts.value[0].account.data.parsed.info.tokenAmount.uiAmount;
+                        const tokenAccount = tokenAccounts.value[0].pubkey.toString();
+                        log(`USDC Balance: ${usdcBalance} USDC`, 'info');
+                        log(`USDC Account: ${tokenAccount}`, 'info');
+                    } else {
+                        log(`No USDC account found. Run: spl-token create-account ${USDC_MINT.toString()}`, 'info');
+                    }
+                } catch (e) {
+                    log(`Could not fetch USDC balance`, 'info');
+                }
+
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        // Register Streamer
+        async function registerStreamer() {
+            if (!wallet || !connection) {
+                log('Please connect wallet first', 'error');
+                return;
+            }
+
+            const username = document.getElementById('regUsername').value.trim();
+            if (!username) {
+                log('Please enter a username', 'error');
+                return;
+            }
+
+            try {
+                document.getElementById('regBtn').disabled = true;
+                log('Registering streamer...', 'info');
+
+                const streamerPDA = getStreamerPDA(username, wallet.publicKey);
+                const usernameRecordPDA = getUsernameRecordPDA(username);
+                log(`Streamer PDA: ${streamerPDA.toString()}`, 'info');
+                log(`Username Record PDA: ${usernameRecordPDA.toString()}`, 'info');
+
+                // Build instruction data: discriminator + username (string)
+                const data = concatArrays(
+                    DISCRIMINATORS.registerStreamer,
+                    serializeString(username)
+                );
+
+                // Account order: streamer, username_record, payer, system_program
+                const keys = [
+                    { pubkey: streamerPDA, isSigner: false, isWritable: true },
+                    { pubkey: usernameRecordPDA, isSigner: false, isWritable: true },
+                    { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
+                    { pubkey: solanaWeb3.SystemProgram.programId, isSigner: false, isWritable: false },
+                ];
+
+                const instruction = new solanaWeb3.TransactionInstruction({
+                    keys,
+                    programId: PROGRAM_ID,
+                    data
+                });
+
+                const tx = new solanaWeb3.Transaction().add(instruction);
+                tx.feePayer = wallet.publicKey;
+                tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
+
+                log('Sending transaction...', 'info');
+                const signed = await wallet.signTransaction(tx);
+                const signature = await connection.sendRawTransaction(signed.serialize());
+                await connection.confirmTransaction(signature);
+
+                log(`Success!`, 'success');
+                log(`Tx: ${signature}`, 'success');
+                log(`Streamer "${username}" registered!`, 'success');
+
+                // Pre-fill tip form
+                document.getElementById('tipStreamer').value = username;
+                document.getElementById('tipAuthority').value = wallet.publicKey.toString();
+
+            } catch (err) {
+                const errorMsg = err.message || String(err);
+                if (errorMsg.includes('custom program error: 0x6a')) {
+                    log('Error: Username is already taken. Please choose a different username.', 'error');
+                } else {
+                    log(`Error: ${errorMsg}`, 'error');
+                }
+                console.error(err);
+            } finally {
+                document.getElementById('regBtn').disabled = false;
+            }
+        }
+
+        // Send Tip
+        async function sendTip() {
+            if (!wallet || !connection) {
+                log('Please connect wallet first', 'error');
+                return;
+            }
+
+            const streamerUsername = document.getElementById('tipStreamer').value.trim();
+            const amount = parseFloat(document.getElementById('tipAmount').value);
+            const senderUsername = document.getElementById('tipSender').value.trim();
+            const message = document.getElementById('tipMessage').value.trim();
+            const streamerAuthorityStr = document.getElementById('tipAuthority').value.trim();
+
+            if (!streamerUsername || !amount || !senderUsername || !streamerAuthorityStr) {
+                log('Please fill all required fields', 'error');
+                return;
+            }
+
+            const streamerAuthority = new solanaWeb3.PublicKey(streamerAuthorityStr);
+
+            // Client-side check: prevent self-tipping
+            if (streamerAuthority.toString() === wallet.publicKey.toString()) {
+                log('Error: You cannot tip yourself!', 'error');
+                return;
+            }
+
+            try {
+                document.getElementById('tipBtn').disabled = true;
+                log('Preparing tip transaction...', 'info');
+
+                const tipUuid = generateUUID();
+                const amountBaseUnits = BigInt(Math.floor(amount * 1_000_000)); // USDC has 6 decimals
+
+                // Get sender's USDC token account
+                log('Fetching your USDC token account...', 'info');
+                const tokenAccounts = await connection.getParsedTokenAccountsByOwner(
+                    wallet.publicKey,
+                    { mint: USDC_MINT }
+                );
+
+                if (tokenAccounts.value.length === 0) {
+                    throw new Error('No USDC token account found. Get some devnet USDC first.');
+                }
+
+                const senderTokenAccount = tokenAccounts.value[0].pubkey;
+                const balance = parseFloat(tokenAccounts.value[0].account.data.parsed.info.tokenAmount.uiAmount);
+                log(`Your USDC balance: ${balance}`, 'info');
+
+                if (balance < amount) {
+                    throw new Error(`Insufficient USDC balance. Have ${balance}, need ${amount}`);
+                }
+
+                const streamerPDA = getStreamerPDA(streamerUsername, streamerAuthority);
+                const tipRecordPDA = getTipRecordPDA(streamerPDA, tipUuid, wallet.publicKey);
+                const recipientATA = getAssociatedTokenAddress(USDC_MINT, streamerAuthority);
+
+                log(`Streamer PDA: ${streamerPDA.toString()}`, 'info');
+                log(`Tip Record PDA: ${tipRecordPDA.toString()}`, 'info');
+                log(`Recipient ATA: ${recipientATA.toString()}`, 'info');
+
+                const tx = new solanaWeb3.Transaction();
+
+                // Add create_idempotent instruction - safe even if ATA already exists
+                const createATAIx = createATAIdempotentInstruction(
+                    wallet.publicKey,
+                    recipientATA,
+                    streamerAuthority,
+                    USDC_MINT
+                );
+                tx.add(createATAIx);
+
+                // Build instruction data for send_tip
+                // Args: sender_username (string), message (option string), tip_uuid ([u8; 16]), amount (u64)
+                const data = concatArrays(
+                    DISCRIMINATORS.sendTip,
+                    serializeString(senderUsername),
+                    serializeOptionString(message),
+                    tipUuid,
+                    serializeU64(amountBaseUnits)
+                );
+
+                // Account order must match the program's SendTip struct:
+                // 1. streamer, 2. streamer_authority, 3. tip_record, 4. recipient_token_account,
+                // 5. sender_token_account, 6. sender, 7. usdc_mint, 8. token_program, 9. system_program
+                const keys = [
+                    { pubkey: streamerPDA, isSigner: false, isWritable: true },
+                    { pubkey: streamerAuthority, isSigner: false, isWritable: false },
+                    { pubkey: tipRecordPDA, isSigner: false, isWritable: true },
+                    { pubkey: recipientATA, isSigner: false, isWritable: true },
+                    { pubkey: senderTokenAccount, isSigner: false, isWritable: true },
+                    { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
+                    { pubkey: USDC_MINT, isSigner: false, isWritable: false },
+                    { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+                    { pubkey: solanaWeb3.SystemProgram.programId, isSigner: false, isWritable: false },
+                ];
+
+                const instruction = new solanaWeb3.TransactionInstruction({
+                    keys,
+                    programId: PROGRAM_ID,
+                    data
+                });
+
+                tx.add(instruction);
+                tx.feePayer = wallet.publicKey;
+                tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
+
+                log('Sending transaction...', 'info');
+                const signed = await wallet.signTransaction(tx);
+                const signature = await connection.sendRawTransaction(signed.serialize());
+                const result = await connection.confirmTransaction(signature, 'confirmed');
+                
+                if (result.value.err) {
+                    log(`Transaction failed: ${JSON.stringify(result.value.err)}`, 'error');
+                    return;
+                }
+
+                log(`Success!`, 'success');
+                log(`Tx: ${signature}`, 'success');
+                log(`Tip of ${amount} USDC sent to ${streamerUsername}!`, 'success');
+
+            } catch (err) {
+                const errorMsg = err.message || String(err);
+                
+                // Parse common errors for user-friendly messages
+                if (errorMsg.includes('AccountNotInitialized') || errorMsg.includes('0xbc4')) {
+                    log(`Error: Streamer "${streamerUsername}" is not registered. They need to register first.`, 'error');
+                } else if (errorMsg.includes('CannotTipYourself') || errorMsg.includes('0x6b')) {
+                    log(`Error: You cannot tip yourself!`, 'error');
+                } else if (errorMsg.includes('InsufficientFundsForRent') || errorMsg.includes('insufficient funds')) {
+                    log(`Error: Insufficient SOL for transaction fees.`, 'error');
+                } else if (errorMsg.includes('custom program error')) {
+                    log(`Error: ${errorMsg}`, 'error');
+                } else {
+                    log(`Error: ${errorMsg}`, 'error');
+                }
+                
+                if (err.logs) {
+                    console.error('Transaction logs:', err.logs);
+                }
+                console.error('Full error:', err);
+            } finally {
+                document.getElementById('tipBtn').disabled = false;
+            }
+        }
+
+        // Initialize and attach event listeners
+        document.addEventListener('DOMContentLoaded', function() {
+            document.getElementById('logs').textContent = '';
+            log('Libraries loaded', 'success');
+            log('Program ID: ' + PROGRAM_ID.toString(), 'info');
+            log('USDC Mint: ' + USDC_MINT.toString(), 'info');
+            log('Ready. Connect your Phantom wallet (set to Devnet).', 'info');
+
+            // Attach event listeners
+            document.getElementById('connectBtn').addEventListener('click', connectWallet);
+            document.getElementById('regBtn').addEventListener('click', registerStreamer);
+            document.getElementById('tipBtn').addEventListener('click', sendTip);
+
+            // Auto-connect if already approved
+            if (window.solana && window.solana.isConnected) {
+                connectWallet();
+            }
+        });
+    </script>
+</body>
+</html>
